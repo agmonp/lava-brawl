@@ -80,7 +80,6 @@ body[data-mode="2"] .tag{display:block}
 <span><b>שחקן 2:</b> (במחשב או בטלפון: בחרו 2 בתפריט) חצים · <kbd>K</kbd> אגרוף · <kbd>L</kbd> בעיטה · <kbd>;</kbd> כדור אש / סופר</span>
 <span><b>מהלכים:</b> אחורה = הגנה · למטה+אגרוף = אפרקאט · למטה+בעיטה = בעיטה נמוכה (לא נחסמת בעמידה) · למטה ואז קדימה+אגרוף = כדור אש · מד סופר מלא + כדור אש = קרן סופר · <kbd>Esc</kbd> תפריט</span>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 {
 const cv=document.getElementById('c'),ctx=cv.getContext('2d');
@@ -576,94 +575,63 @@ function renderTitle(){
  txt(TQ.matches?'גע בשורה כדי לבחור · בשני שחקנים: סובבו לרוחב, כל אחד מקבל צד':'שניים מתוך שלושה סיבובים · מי שנופל ללבה נשרף!',W/2,470,18,'#fff1d6');
 }
 
-/* ---------- online play (PeerJS: direct browser-to-browser data channel) ---------- */
-// Matchmaking without a server of our own: a few fixed "slot" ids on the public PeerJS broker.
-// A newcomer tries slot 0,1,2...: a free slot is claimed and the newcomer waits there; a taken
-// slot is asked "hi" and answers "ok" (waiting -> match) or "busy" (playing -> try the next slot).
-// Host (the one waiting) runs the simulation and sends snapshots; the guest sends inputs.
+/* ---------- online play (WebSocket match relay at share.agmonp.com/lava-ws, port 443) ---------- */
+// Whoever has the page open on the title or waiting screen is in the queue: the relay pairs the
+// first two and forwards their messages. Host (the one who waited) runs the simulation and sends
+// snapshots; the guest sends inputs. Port 443 looks like any website, so it gets through most networks.
 const SITE_URL=location.href.split('#')[0];
-const SLOTS=16,PREFIX='lavabrawl-agmonp-v1-slot-';
-// STUN finds a direct path; TURN on our own relay carries the game when networks block direct links
-const PEER_OPTS={debug:0,config:{iceServers:[{urls:['stun:stun.l.google.com:19302','stun:151.145.91.204:3478']},{urls:['turn:151.145.91.204:3478?transport=udp','turn:151.145.91.204:3478?transport=tcp'],username:'lava',credential:'Krrsm5wuOoxiMxejo8GW'}]}};
+const RELAY_URL='wss://share.agmonp.com/lava-ws';
 const ATKN=Object.keys(ATK);
-const NET={ok:null,role:'',conn:null,peer:null,anon:null,slot:-1,searching:false,remoteIn:null,snapIn:null,guest:null,lastC:null,cnt:[0,0,0,0],evq:[],evi:0,lastEv:0,lastSeq:-1,hostId:'',myId:Math.random().toString(36).slice(2,8),lastSent:'',sentAt:0,rescanT:0};
+const NET={ok:null,ws:null,waiting:false,retryAt:0,role:'',guest:null,remoteIn:null,snapIn:null,lastC:null,cnt:[0,0,0,0],evq:[],evi:0,lastEv:0,lastSeq:-1,hostId:'',myId:Math.random().toString(36).slice(2,8),lastSent:'',sentAt:0};
 const $=id=>document.getElementById(id);
-const NOROOM='משחק ברשת לא זמין כרגע (אין חיבור לשרת החיבורים). נסו לרענן את הדף.';
+const NOROOM='משחק ברשת לא זמין כרגע (אין חיבור לשרת). ננסה שוב עוד רגע.';
 function setStatus(s){$('netStatus').textContent=s}
 function hidePanel(){$('net').hidden=true}
-function statusText(){return NET.ok===false?NOROOM:waitingNow()?'מחכה ליריב… ברגע שעוד מישהו ייכנס לקישור, הקרב יתחיל.':'מתחבר לרשת…'}
+function statusText(){return NET.ok===false?NOROOM:waitingNow()?'מחכה ליריב… ברגע שעוד מישהו ייכנס לקישור, הקרב יתחיל.':'מתחבר…'}
 function netMenu(){game.state='netwait';$('net').hidden=false;setStatus(statusText());setTimeout(()=>$('netCopy').focus(),0)}
 function netRec(e){if(NET.role==='host'&&game.mode===3){e.i=++NET.evi;NET.evq.push(e);if(NET.evq.length>8)NET.evq.shift()}}
 function available(){return !NET.role&&(game.state==='title'||game.state==='netwait')}
-function waitingNow(){return !!(NET.peer&&NET.peer.open&&!NET.peer.destroyed)}
-function send(o){try{if(NET.conn&&NET.conn.open)NET.conn.send(o)}catch(_){}}
-
-function tryClaim(i){return new Promise(res=>{
- let done=false;const fin=v=>{if(!done){done=true;res(v)}};
- const p=new Peer(PREFIX+i,PEER_OPTS);
- p.on('open',()=>{if(done){p.destroy();return}NET.peer=p;NET.slot=i;NET.ok=true;p.on('connection',onIncoming);fin('claimed')});
- p.on('disconnected',()=>{if(NET.peer===p&&!p.destroyed)setTimeout(()=>{try{p.reconnect()}catch(_){}},1500)});
- p.on('error',async e=>{
-  if(done)return;
-  if(e&&e.type==='unavailable-id'){p.destroy();NET.ok=true;fin(await tryJoin(i)?'paired':'next')}
-  else{p.destroy();fin(e&&(e.type==='network'||e.type==='server-error'||e.type==='socket-error'||e.type==='browser-incompatible')?'fail':'next')}});
- setTimeout(()=>{if(!done){p.destroy();fin('fail')}},9000);
-})}
-function getAnon(){
- if(NET.anon&&NET.anon.open&&!NET.anon.destroyed)return Promise.resolve(NET.anon);
- return new Promise(res=>{let done=false;const p=new Peer(PEER_OPTS);
-  p.on('open',()=>{if(!done){done=true;NET.anon=p;res(p)}});
-  p.on('error',e=>{if(!done&&!p.open){done=true;p.destroy();res(null)}});
-  setTimeout(()=>{if(!done){done=true;p.destroy();res(null)}},9000)})}
-function tryJoin(i,via){return new Promise(async res=>{
- const p=via||await getAnon();if(!p||NET.role)return res(false);
- let c;try{c=p.connect(PREFIX+i,{reliable:true})}catch(_){return res(false)}
- let done=false;
- const onErr=e=>{if(e&&e.type==='peer-unavailable'&&String(e.message||'').includes(PREFIX+i))fin(false)};
- const fin=v=>{if(done)return;done=true;clearTimeout(to);try{p.off('error',onErr)}catch(_){}if(!v){try{c.close()}catch(_){}}res(v)};
- const to=setTimeout(()=>fin(false),6000);
- p.on('error',onErr);
- c.on('open',()=>c.send({t:'hi'}));
- c.on('data',d=>{if(done)return;if(d&&d.t==='ok'){if(NET.role){fin(false);return}fin(true);beginOnline(c,'guest')}else if(d&&d.t==='busy')fin(false)});
- c.on('close',()=>fin(false));
-})}
-function onIncoming(c){
- c.on('data',d=>{if(d&&d.t==='hi'){
-  if(available()&&!NET.role){c.send({t:'ok'});beginOnline(c,'host')}
-  else{c.send({t:'busy'});setTimeout(()=>{try{c.close()}catch(_){}},800)}}});
+function waitingNow(){return NET.waiting&&!NET.role}
+function wsOpen(){return !!(NET.ws&&NET.ws.readyState===1)}
+function send(o){try{if(wsOpen())NET.ws.send(JSON.stringify(o))}catch(_){}}
+function refresh(){if(game.state==='netwait')setStatus(statusText())}
+function wsConnect(){
+ let ws;try{ws=new WebSocket(RELAY_URL)}catch(_){NET.ok=false;refresh();return}
+ NET.ws=ws;NET.waiting=false;let opened=false;
+ ws.onopen=()=>{opened=true;NET.ok=true;refresh()};
+ ws.onmessage=e=>{
+  if(NET.ws!==ws||typeof e.data!=='string')return;
+  let d;try{d=JSON.parse(e.data)}catch(_){return}
+  if(!d||typeof d!=='object')return;
+  if(!NET.role){
+   if(d.t==='wait'){NET.waiting=true;refresh()}
+   else if(d.t==='ok'&&(d.role==='host'||d.role==='guest')){NET.waiting=false;beginOnline(d.role)}
+   return}
+  if(d.t==='bye'){game.state='netlost';return}
+  if(NET.role==='host'&&d.in)NET.remoteIn=d.in;
+  else if(NET.role==='guest'&&d.s)NET.snapIn=d.s;
+ };
+ ws.onclose=()=>{if(NET.ws!==ws)return;NET.ws=null;NET.waiting=false;if(!opened)NET.ok=false;
+  if(NET.role&&game.state!=='title')game.state='netlost';refresh()};
 }
-async function search(){
- if(NET.searching||NET.role||waitingNow())return;
- if(typeof window.Peer!=='function'){NET.ok=false;if(game.state==='netwait')setStatus(NOROOM);return}
- NET.searching=true;
- for(let i=0;i<SLOTS&&!NET.role;i++){
-  const r=await tryClaim(i);
-  if(r==='claimed'||r==='paired')break;
-  if(r==='fail'){NET.ok=false;break}
- }
- NET.searching=false;
- if(game.state==='netwait')setStatus(statusText());
- if(!NET.role&&!waitingNow())setTimeout(search,NET.ok===false?8000:3000);
+// called every tick: stay in the queue while on the title/waiting screen, leave it while playing alone
+function matchmake(){
+ const av=available();
+ if(av&&!NET.ws&&frame>=NET.retryAt){NET.retryAt=frame+(NET.ok===false?600:120);wsConnect()}
+ else if(!av&&NET.ws&&!NET.role){const w=NET.ws;NET.ws=null;NET.waiting=false;try{w.close()}catch(_){}}
 }
-// a waiter on a higher slot looks for an earlier waiter now and then, so two waiters never miss each other
-async function rescan(){
- if(NET.role||!waitingNow()||NET.slot<=0||!available())return;
- for(let j=0;j<NET.slot&&!NET.role&&available();j++){if(await tryJoin(j,NET.peer))return}
-}
-function beginOnline(c,role){
- NET.role=role;NET.conn=c;NET.guest=role==='host'?c:null;NET.remoteIn=null;NET.snapIn=null;NET.lastC=null;NET.lastSeq=-1;NET.lastEv=0;NET.cnt=[0,0,0,0];
- c.on('data',d=>{if(NET.conn!==c||!d||typeof d!=='object')return;if(NET.role==='host'&&d.in)NET.remoteIn=d.in;else if(NET.role==='guest'&&d.s)NET.snapIn=d.s;else if(d.t==='bye'&&NET.role)game.state='netlost'});
- c.on('close',()=>{if(NET.conn===c){NET.conn=null;NET.guest=null;if(NET.role&&game.state!=='title')game.state='netlost'}});
+function beginOnline(role){
+ NET.role=role;NET.guest=role==='host'?true:null;NET.remoteIn=null;NET.snapIn=null;NET.lastC=null;NET.lastSeq=-1;NET.lastEv=0;NET.cnt=[0,0,0,0];
  hidePanel();game.mode=3;document.body.dataset.mode=3;
  if(role==='host')startMatch(3);
  else{game.state='netjoin';F=[mkF(0),mkF(1)];projs=[];parts=[];pops=[];geys=[]}
 }
 function netLeave(){
- if(NET.conn){send({t:'bye'});const c=NET.conn;NET.conn=null;setTimeout(()=>{try{c.close()}catch(_){}},300)}
- NET.role='';NET.guest=null;
+ if(NET.ws){send({t:'bye'});const w=NET.ws;NET.ws=null;setTimeout(()=>{try{w.close()}catch(_){}},200)}
+ NET.role='';NET.guest=null;NET.waiting=false;NET.retryAt=frame+30;
 }
-function toMenu(){netLeave();hidePanel();game.state='title';game.mode=1;document.body.dataset.mode=1;setTimeout(search,500)}
-function overTap(){if(NET.role==='guest')return;if(game.mode===3){if(NET.guest&&NET.conn)startMatch(3);return}startMatch(game.mode)}
+function toMenu(){netLeave();hidePanel();game.state='title';game.mode=1;document.body.dataset.mode=1}
+function overTap(){if(NET.role==='guest')return;if(game.mode===3){if(NET.guest&&wsOpen())startMatch(3);return}startMatch(game.mode)}
 function netInput(){
  const I={l:0,r:0,u:0,d:0,uP:0,p:0,k:0,s:0},n=NET.remoteIn;
  if(!n||typeof n!=='object')return I;
@@ -678,7 +646,7 @@ function snap(){return{h:NET.myId,q:frame,g:[game.state,game.t,game.timer,game.w
  F:F.map(f=>[r1(f.x),r1(f.y),f.face,r1(f.hp),Math.round(f.meter),f.onG?1:0,f.att?ATKN.indexOf(f.att.k):-1,f.att?f.att.t:0,f.stun,f.block?1:0,f.crouch?1:0,f.ko?1:0,f.win?1:0,f.burn,f.flash,r1(f.walkT),r1(f.vx)]),
  P:projs.map(p=>[r1(p.x),r1(p.y),r1(p.vx),p.owner,p.sup?1:0,p.t]),G:geys.map(g=>[Math.round(g.x),g.t]),E:NET.evq}}
 function hostPre(){
- if(!(NET.conn&&NET.conn.open)){NET.guest=null;if(!['netlost','title','over'].includes(game.state))game.state='netlost'}
+ if(!wsOpen()){NET.guest=null;if(!['netlost','title','over'].includes(game.state))game.state='netlost'}
 }
 function hostPost(){
  if(NET.role!=='host'||frame%2)return;
@@ -707,7 +675,7 @@ function guestStep(){
  frame++;
  if(pressed.Escape){toMenu();return}
  if(game.state==='netlost'){if(pressed.Enter||pressed.Space)toMenu();return}
- if(!(NET.conn&&NET.conn.open)){game.state='netlost';return}
+ if(!wsOpen()){game.state='netlost';return}
  const I=human(0,true);
  if(I.p)NET.cnt[0]++;if(I.k)NET.cnt[1]++;if(I.s)NET.cnt[2]++;if(I.uP)NET.cnt[3]++;
  const inp={l:I.l?1:0,r:I.r?1:0,d:I.d?1:0,u:I.u?1:0,c:NET.cnt.slice()},js=JSON.stringify(inp);
@@ -719,7 +687,6 @@ function guestStep(){
  for(const p of projs){p.x+=p.vx;if(frame%2===0)parts.push({x:p.x-p.vx*2,y:p.y+(Math.random()-.5)*p.r,vx:-p.vx*.1,vy:(Math.random()-.5),life:16,max:16,col:CHARS[p.owner].fire[1],r:p.r*.5,g:0})}
  updParts();
 }
-function matchmake(){if(waitingNow()&&NET.slot>0&&available()&&frame-NET.rescanT>480){NET.rescanT=frame;rescan()}}
 function tick(){
  matchmake();
  if(NET.role==='guest'){guestStep();clearP();return}
@@ -727,12 +694,11 @@ function tick(){
  step();
  if(NET.role==='host')hostPost();
 }
-addEventListener('pagehide',()=>{send({t:'bye'});try{NET.peer&&NET.peer.destroy();NET.anon&&NET.anon.destroy()}catch(_){}});
-setTimeout(search,300);
-// a hidden tab gets no animation frames: keep a slow host tick going on a timer, and flag the tab
+addEventListener('pagehide',()=>{send({t:'bye'});try{NET.ws&&NET.ws.close()}catch(_){}});
+// a hidden tab gets no animation frames: keep the queue and a slow host tick going on a timer, and flag the tab
 const baseTitle=document.title;let flashT=0;
 setInterval(()=>{
- if(document.hidden){if(NET.role==='host'){for(let i=0;i<4;i++)tick()}else matchmake()}
+ if(document.hidden){if(NET.role==='host'){for(let i=0;i<4;i++)tick()}else{frame++;matchmake()}}
  if(NET.role&&document.hidden){flashT^=1;document.title=flashT?'⚔ נמצא יריב! ⚔':baseTitle}else if(document.title!==baseTitle)document.title=baseTitle;
 },250);
 $('netBack').addEventListener('click',toMenu);
