@@ -583,6 +583,8 @@ function renderTitle(){
 // Host (the one waiting) runs the simulation and sends snapshots; the guest sends inputs.
 const SITE_URL=location.href.split('#')[0];
 const SLOTS=16,PREFIX='lavabrawl-agmonp-v1-slot-';
+// STUN finds a direct path; TURN on our own relay carries the game when networks block direct links
+const PEER_OPTS={debug:0,config:{iceServers:[{urls:['stun:stun.l.google.com:19302','stun:151.145.91.204:3478']},{urls:['turn:151.145.91.204:3478?transport=udp','turn:151.145.91.204:3478?transport=tcp'],username:'lava',credential:'Krrsm5wuOoxiMxejo8GW'}]}};
 const ATKN=Object.keys(ATK);
 const NET={ok:null,role:'',conn:null,peer:null,anon:null,slot:-1,searching:false,remoteIn:null,snapIn:null,guest:null,lastC:null,cnt:[0,0,0,0],evq:[],evi:0,lastEv:0,lastSeq:-1,hostId:'',myId:Math.random().toString(36).slice(2,8),lastSent:'',sentAt:0,rescanT:0};
 const $=id=>document.getElementById(id);
@@ -598,7 +600,7 @@ function send(o){try{if(NET.conn&&NET.conn.open)NET.conn.send(o)}catch(_){}}
 
 function tryClaim(i){return new Promise(res=>{
  let done=false;const fin=v=>{if(!done){done=true;res(v)}};
- const p=new Peer(PREFIX+i,{debug:0});
+ const p=new Peer(PREFIX+i,PEER_OPTS);
  p.on('open',()=>{if(done){p.destroy();return}NET.peer=p;NET.slot=i;NET.ok=true;p.on('connection',onIncoming);fin('claimed')});
  p.on('disconnected',()=>{if(NET.peer===p&&!p.destroyed)setTimeout(()=>{try{p.reconnect()}catch(_){}},1500)});
  p.on('error',async e=>{
@@ -609,7 +611,7 @@ function tryClaim(i){return new Promise(res=>{
 })}
 function getAnon(){
  if(NET.anon&&NET.anon.open&&!NET.anon.destroyed)return Promise.resolve(NET.anon);
- return new Promise(res=>{let done=false;const p=new Peer({debug:0});
+ return new Promise(res=>{let done=false;const p=new Peer(PEER_OPTS);
   p.on('open',()=>{if(!done){done=true;NET.anon=p;res(p)}});
   p.on('error',e=>{if(!done&&!p.open){done=true;p.destroy();res(null)}});
   setTimeout(()=>{if(!done){done=true;p.destroy();res(null)}},9000)})}
